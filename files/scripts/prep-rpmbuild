@@ -28,7 +28,7 @@ WGET_FLAGS=()
 TAR_FLAGS=()
 
 DEFAULT_TOPDIR="$(rpm --eval '%{_topdir}' 2>/dev/null)"
-DEFAULT_SPEC="archive:src/packaging/RedHat/openafs.spec.in"
+DEFAULT_SPEC="archive:src/packaging/RedHat/SPECS/openafs.spec"
 DEFAULT_SOURCE="spec:Source0"
 DEFAULT_DOCS="spec:Source1"
 DEFAULT_CELLSERVDB="archive:src/afsd/CellServDB"
@@ -163,7 +163,7 @@ OPTIONS
         generated from the 'openafs.spec.in' file.
 
         If not specified, the --source option must be specified, and the
-        'openafs.spec.in' file will be extracted from the source distribution
+        'SPECS/openafs.spec' file will be extracted from the source distribution
         archive.  Use this option to specify a different spec file.
 
         See the 'URI FORMATS' section for the supported URI formats.
@@ -894,18 +894,25 @@ fetch_file() {
         [[ -n "$VERSION" ]] || fatal "fetch_file: VERSION is not set"
         [[ -f "$SPECS/openafs.spec" ]] || fatal "fetch_file: openafs.spec missing"
 
-        local pattern source_line
-        pattern='%{afsvers}'
+        local afsvers openafs_version source_line
+        afsvers='%{afsvers}'
+        openafs_version='%{openafs_version}'
         source_line=$(grep "^${uri_path}:" "$SPECS/openafs.spec")
         uri="${source_line##Source*: }"  # Remove the Source prefix
-        uri="${uri//$pattern/$VERSION}"  # Replace the 'afsvers' placeholder
+        uri="${uri//$afsvers/$VERSION}"  # Replace the version placeholders
+        uri="${uri//$openafs_version/$VERSION}"
 
         case "$uri" in
         file:*|archive:*|https:*|http:*)
             fetch_file "$uri" "$dest"
             ;;
-        openafs-*)
-            fetch_file "archive:src/packaging/RedHat/$uri" "$dest"
+        openafs-*|openafs.*)
+            # Newer source trees keep the spec sources in a SOURCES directory.
+            if [[ "$SPEC" == */SPECS/openafs.spec ]]; then
+                fetch_file "archive:src/packaging/RedHat/SOURCES/$uri" "$dest"
+            else
+                fetch_file "archive:src/packaging/RedHat/$uri" "$dest"
+            fi
             ;;
         *)
             fatal "Unsupported URI scheme in $SPECS/openafs.spec: $source_line"
@@ -924,7 +931,7 @@ fetch_file() {
 #
 fetch_spec() {
     debug "fetch_spec: starting"
-    local pattern afsvers
+    local afsvers
 
     case "$SPEC" in
     archive:*)
@@ -943,14 +950,33 @@ fetch_spec() {
     *.spec)
         fetch_file "$SPEC" "$SPECS/openafs.spec"
 
-        # Extract the VERSION from the spec file.
-        pattern='%{afsvers}'
         afsvers=$(grep '^%define afsvers' "$SPECS/openafs.spec" | cut -f3 -d' ')
-        if [[ -n "$VERSION" && "$VERSION" -ne "$afsvers" ]]; then
-            warn "Ignoring --version $VERSION; using the value found in $SPEC"
+        if [[ -n "$afsvers" ]]; then
+            # Older spec files have a hard-coded version.
+            if [[ -n "$VERSION" && "$VERSION" != "$afsvers" ]]; then
+                warn "Ignoring --version $VERSION; using the value found in $SPEC"
+            fi
+            VERSION="$afsvers"
+            info "Version is $VERSION"
+        else
+            # Newer spec files set the version with the openafs_version,
+            # package_version, and package_release macros.
+            [[ -n "$VERSION" ]] || fatal "fetch_spec: VERSION is not set; --version is required"
+            if [[ -z "$PACKAGE_VERSION" || -z "$PACKAGE_RELEASE" ]]; then
+                parse_version "$VERSION"
+                PACKAGE_VERSION="${PACKAGE_VERSION//-/_}"
+                PACKAGE_RELEASE="${PACKAGE_RELEASE//-/_}"
+            fi
+
+            info "Setting version macros in $SPECS/openafs.spec"
+            sed -i \
+                -e "s/^%global openafs_version .*/%global openafs_version ${VERSION}/" \
+                -e "s/^%global package_version .*/%global package_version ${PACKAGE_VERSION}/" \
+                -e "s/^%global package_release .*/%global package_release ${PACKAGE_RELEASE}/" \
+                "$SPECS/openafs.spec" || {
+                    fatal "Unable to set version macros in $SPECS/openafs.spec"
+            }
         fi
-        VERSION="$afsvers"
-        info "Version is $VERSION"
         ;;
     *.spec.in)
         [[ -n "$VERSION" ]] || fatal "fetch_spec: VERSION is not set"
@@ -1023,12 +1049,14 @@ fetch_archive() {
 fetch_sources() {
     local source_num url filename
     local afsvers='%{afsvers}'
+    local openafs_version='%{openafs_version}'
     local cellservdb_url='%{cellservdb_url}'
     debug "fetch_sources: starting"
 
     grep '^Source.*:' "$SPECS/openafs.spec" | while read -r source_num url; do
         source_num="${source_num%:}"
         url="${url//$afsvers/$VERSION}"
+        url="${url//$openafs_version/$VERSION}"
         url="${url//$cellservdb_url/$DEFINE_CSDB}"
         filename="${url##*/}"
 
