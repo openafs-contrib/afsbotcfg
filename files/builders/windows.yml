@@ -110,10 +110,10 @@
   os: windows
   cc: vs2026
   arch: amd64
-  flavor: checked
+  flavor: free
   worker: win-vs2026-amd64
   factory:
     name: WindowsBuildFactory
     args:
       arch: amd64
-      variant: checked
+      variant: free
